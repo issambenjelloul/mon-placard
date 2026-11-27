@@ -82,11 +82,14 @@ h3{font-size:16px;margin:20px 0 8px}
 
 /* edit form */
 .photo-pick{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;aspect-ratio:4/3;border:2px dashed #d5c7b8;
-  border-radius:var(--r);background:var(--card);color:var(--muted);font-weight:600;cursor:pointer;text-align:center}
+  border-radius:var(--r);background:var(--card);color:var(--muted);font-weight:600;text-align:center;padding:16px}
 .photo-pick .ico{font-size:40px}
 .photo-prev{position:relative;border-radius:var(--r);overflow:hidden;background:#e9e1d7}
 .photo-prev img{display:block;width:100%;max-height:340px;object-fit:contain}
-.photo-prev label{position:absolute;right:10px;bottom:10px;background:rgba(255,255,255,.92);border-radius:999px;padding:7px 13px;font-size:14px;font-weight:600;cursor:pointer}
+.photo-prev .chg{position:absolute;right:10px;bottom:10px;display:flex;gap:8px}
+.photo-prev .chg label{background:rgba(255,255,255,.94);border-radius:999px;padding:7px 13px;font-size:14px;font-weight:600;cursor:pointer}
+.pick-btns{display:flex;gap:10px;margin-top:10px}
+.pick-btns .btn{cursor:pointer}
 .field{margin-top:18px}
 .field > .lab{font-weight:600;margin-bottom:8px;display:flex;justify-content:space-between;align-items:baseline}
 .field > .lab small{font-weight:400;color:var(--muted)}

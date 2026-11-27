@@ -172,14 +172,22 @@ function scoreVs(it,others){
 }
 
 // ---------------- Images ----------------
+/** Lit une photo de manière robuste (grandes photos, orientation). Renvoie un ImageBitmap ou une Image. */
 async function loadImage(file){
+  if(window.createImageBitmap){
+    try{ return await createImageBitmap(file,{resizeWidth:1400,resizeQuality:'high',imageOrientation:'from-image'}); }catch(e){ console.warn('bitmap redim.',e); }
+    try{ return await createImageBitmap(file,{imageOrientation:'from-image'}); }catch(e){ console.warn('bitmap',e); }
+  }
   const url=URL.createObjectURL(file);
-  const img=new Image(); img.src=url;
-  try{ await img.decode(); } catch(e){ URL.revokeObjectURL(url); throw e; }
-  setTimeout(()=>URL.revokeObjectURL(url),2000); return img;
+  return new Promise((res,rej)=>{
+    const img=new Image();
+    img.onload=()=>{res(img);setTimeout(()=>URL.revokeObjectURL(url),2000);};
+    img.onerror=()=>{URL.revokeObjectURL(url);rej(new Error('decode'));};
+    img.src=url;
+  });
 }
 function resized(img,max,q){
-  const w=img.naturalWidth,h=img.naturalHeight,s=Math.min(1,max/Math.max(w,h));
+  const w=img.naturalWidth||img.width,h=img.naturalHeight||img.height,s=Math.min(1,max/Math.max(w,h));
   const c=document.createElement('canvas'); c.width=Math.round(w*s); c.height=Math.round(h*s);
   const x=c.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(img,0,0,c.width,c.height);
   return c.toDataURL('image/jpeg',q);
@@ -259,8 +267,10 @@ function colorTile(it){
 function viewEdit(){
   const d=D, editing=!!d.id;
   return `<header class="top back"><button class="icon-btn" data-act="back" aria-label="Retour">‹</button><h1>${editing?'Modifier la pièce':'Nouvelle pièce'}</h1><span style="width:40px"></span></header>
-  ${d.photo?`<div class="photo-prev"><img src="${d.photo}" alt=""><label>Changer la photo<input type="file" accept="image/*" id="photo" hidden></label></div>`
-    :`<label class="photo-pick"><span class="ico">📷</span>Prendre ou choisir une photo<small class="muted" style="font-weight:400">Pose la pièce à plat sur un fond uni</small><input type="file" accept="image/*" id="photo" hidden></label>`}
+  ${d.photo?`<div class="photo-prev"><img src="${d.photo}" alt=""><span class="chg"><label>📸 Reprendre<input type="file" accept="image/*" capture="environment" class="photo-in" hidden></label><label>🖼 Galerie<input type="file" accept="image/*" class="photo-in" hidden></label></span></div>`
+    :`<div class="photo-pick"><span class="ico">📷</span>Ajoute une photo de la pièce<small class="muted" style="font-weight:400">Pose-la à plat sur un fond uni, bien éclairée</small>
+      <div class="pick-btns"><label class="btn primary">📸 Prendre une photo<input type="file" accept="image/*" capture="environment" class="photo-in" hidden></label>
+      <label class="btn ghost">🖼 Galerie<input type="file" accept="image/*" class="photo-in" hidden></label></div></div>`}
 
   <div class="field"><div class="lab">Catégorie <small>obligatoire</small></div>
     <div class="chips wrap">${S.categories.map(c=>`<button class="chip ${d.cat===c.id?'on':''}" data-act="dCat" data-id="${c.id}">${esc(c.name)}</button>`).join('')}</div></div>
@@ -283,7 +293,11 @@ async function onPhoto(file){
     D.photo=resized(img,1000,.82); D.thumb=resized(img,360,.75);
     D.detected=detectColors(img); D.color=D.detected[0]||D.color;
     render(); toast(D.detected.length?`Couleur détectée : ${pal(D.color).name}`:'Choisis la couleur');
-  }catch(e){ toast("Impossible de lire cette photo"); }
+  }catch(e){
+    console.error(e);
+    const heic=/hei[cf]/i.test(file.type+' '+file.name);
+    toast(heic?"Format HEIC non lu : choisis une photo JPEG, ou désactive « photos haute efficacité » dans l'appareil photo":"Impossible de lire cette photo ("+(e&&e.name||'erreur')+")");
+  }
 }
 async function saveItem(){
   if(!D.cat||!D.color) return;
@@ -442,7 +456,7 @@ function viewReglages(){
   <div class="card"><h3 style="margin-top:0">Installer l'appli sur le téléphone</h3>
     <div class="help"><b>iPhone</b> (Safari) :<ol><li>Touche le bouton Partager</li><li>« Sur l'écran d'accueil »</li></ol>
     <b>Android</b> (Chrome) : menu ⋮ puis « Installer l'application ».</div></div>
-  <p class="muted" style="text-align:center;margin-top:18px">Mon placard · version 1.0</p>`;
+  <p class="muted" style="text-align:center;margin-top:18px">Mon placard · version 1.1</p>`;
 }
 async function fillStorage(){
   try{ const e=await navigator.storage.estimate(); const el=$('#storageInfo'); if(el&&e.usage!=null) el.textContent+=` · ${(e.usage/1048576).toFixed(1)} Mo utilisés`; }catch(e){}
@@ -545,7 +559,7 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
   const t=e.target;
   if(t.id==='avail'){ S.ui.avail=t.checked; renderList(); }
-  else if(t.id==='photo'){ onPhoto(t.files[0]); }
+  else if(t.classList.contains('photo-in')){ onPhoto(t.files[0]); t.value=''; }
   else if(t.id==='showAll'){ C.showAll=t.checked; render(); }
   else if(t.id==='readyOnly'){ S.tenuesUi.ready=t.checked; render(); }
   else if(t.id==='importFile'){ importData(t.files[0]); t.value=''; }
