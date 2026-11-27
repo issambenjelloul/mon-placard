@@ -94,11 +94,18 @@ const item = id=>S.items.find(i=>i.id===id);
 const roleOf = it=>cat(it.cat).role;
 function hexRgb(h){const n=parseInt(h.slice(1),16);return [n>>16&255,n>>8&255,n&255];}
 function textOn(hex){const [r,g,b]=hexRgb(hex);return (0.299*r+0.587*g+0.114*b)>150?'#2b2420':'#fff';}
-function label(it){ return it.desc ? it.desc : `${cat(it.cat).name} · ${pal(it.color).name.toLowerCase()}`; }
+const cols = it=>(it.colors&&it.colors.length)?it.colors:(it.color?[it.color]:['gris']);
+const MAXC = 3;
+function bg(it){ const c=cols(it).map(id=>pal(id).hex); if(c.length===1) return c[0];
+  const st=100/c.length; return 'linear-gradient(135deg,'+c.map((h,i)=>`${h} ${(i*st).toFixed(1)}% ${((i+1)*st).toFixed(1)}%`).join(',')+')'; }
+function colNames(it){ return cols(it).map(id=>pal(id).name).join(', '); }
+function dots(it){ return `<span class="dots">${cols(it).map(id=>`<i style="background:${pal(id).hex}"></i>`).join('')}</span>`; }
+function migrate(it){ if(!it.colors||!it.colors.length) it.colors=[it.color||'gris']; it.color=it.colors[0]; return it; }
+function label(it){ return it.desc ? it.desc : `${cat(it.cat).name} · ${colNames(it).toLowerCase()}`; }
 function shortLabel(it){ return it.desc ? it.desc : `${singular(cat(it.cat).name)} ${pal(it.color).name.toLowerCase()}`; }
 function singular(n){ return n.split(' ')[0].replace(/s$/,''); }
-function thumb(it){ return it.thumb ? `<img src="${it.thumb}" alt="" loading="lazy">` : `<span class="noimg" style="background:${pal(it.color).hex}"></span>`; }
-function sortItems(a,b){ return pal(a.color).i-pal(b.color).i || a.createdAt-b.createdAt; }
+function thumb(it){ return it.thumb ? `<img src="${it.thumb}" alt="" loading="lazy">` : `<span class="noimg" style="background:${bg(it)}"></span>`; }
+function sortItems(a,b){ return pal(cols(a)[0]).i-pal(cols(b)[0]).i || a.createdAt-b.createdAt; }
 const today = ()=>new Date().toISOString().slice(0,10);
 function relDay(iso){
   const d = Math.round((new Date(today())-new Date(iso))/864e5);
@@ -153,8 +160,8 @@ function detectColors(img){
   return Object.entries(count).sort((a,b)=>b[1]-a[1]).filter(([,n],i)=>i===0||n/tot>.07).slice(0,3).map(([id])=>id);
 }
 
-function pairScore(a,b){
-  const A=pal(a.color),B=pal(b.color); let s,why;
+function colorScore(x,y){
+  const A=pal(x),B=pal(y); let s,why;
   if(A.id===B.id && !A.neutral){s=1.8;why='Ton sur ton';}
   else if(A.neutral||B.neutral){s=2;why='Couleur neutre';}
   else if(A.fam && A.fam===B.fam){s=1.8;why='Ton sur ton';}
@@ -163,12 +170,25 @@ function pairScore(a,b){
     else if(h>=150){s=1.5;why='Complémentaires';}
     else if(h>=100){s=1.1;why='Contraste';}
     else {s=.5;why='Peu assorti';} }
-  if(a.motif==='imprime'&&b.motif==='imprime'){s=Math.min(s,.6);why='Deux imprimés';}
   return {s,why};
+}
+/** Couleur principale = base ; couleurs secondaires = bonus limité ; couleur partagée = rappel de couleur. */
+function pairScore(a,b){
+  const ca=cols(a), cb=cols(b);
+  let r=colorScore(ca[0],cb[0]);
+  for(const x of ca) for(const y of cb){
+    if(x===ca[0]&&y===cb[0]) continue;
+    const t=colorScore(x,y); if(t.why==='Couleur neutre') continue;
+    if(Math.min(t.s,1.5)>r.s) r={s:Math.min(t.s,1.5),why:t.why};
+  }
+  const shared=ca.filter(x=>cb.includes(x)&&!pal(x).neutral);
+  if((ca.length>1||cb.length>1)&&shared.length) r={s:2,why:'Rappel de couleur'};
+  if(a.motif==='imprime'&&b.motif==='imprime'){r={s:Math.min(r.s,.6),why:'Deux imprimés'};}
+  return r;
 }
 function scoreVs(it,others){
   if(!others.length) return {s:2,why:''};
-  let w={s:9,why:''}; for(const o of others){const r=pairScore(it,o); if(r.s<w.s) w=r;} return w;
+  let w={s:9,why:''}; for(const o of others){const r=pairScore(it,o); if(r.s<w.s||(r.s===w.s&&r.why==='Rappel de couleur')) w=r;} return w;
 }
 
 // ---------------- Images ----------------
@@ -198,11 +218,11 @@ function route(){ const [name,...r]=(location.hash.slice(2)||'placard').split('/
 function onRoute(){
   const {name,arg}=route();
   if(name==='ajouter') D=newDraft();
-  if(name==='modifier'){ const it=item(arg); D=it?{...it}:newDraft(); }
+  if(name==='modifier'){ const it=item(arg); D=it?{...it,colors:[...cols(it)],detected:[],motifTouched:true}:newDraft(); }
   render(); window.scrollTo(0,0);
 }
 function newDraft(keepCat){
-  return {id:null,photo:null,thumb:null,color:null,detected:[],cat:keepCat||(S.ui.cat!=='all'?S.ui.cat:null),desc:'',motif:'uni',saison:'toutes',status:'dispo'};
+  return {id:null,photo:null,thumb:null,colors:[],motifTouched:false,detected:[],cat:keepCat||(S.ui.cat!=='all'?S.ui.cat:null),desc:'',motif:'uni',saison:'toutes',status:'dispo'};
 }
 function back(){ if(history.length>1) history.back(); else location.hash='#/placard'; }
 
@@ -226,7 +246,7 @@ function viewPlacard(){
     <p>Prends en photo tes vêtements un par un : la couleur est détectée toute seule.</p>
     <a class="btn primary" href="#/ajouter" style="text-decoration:none">Ajouter ma première pièce</a></div>`;
   const counts={}; S.items.forEach(i=>counts[i.cat]=(counts[i.cat]||0)+1);
-  const colors=[...new Set(S.items.map(i=>i.color))].sort((a,b)=>pal(a).i-pal(b).i);
+  const colors=[...new Set(S.items.flatMap(cols))].sort((a,b)=>pal(a).i-pal(b).i);
   return `<header class="top"><h1>Mon placard</h1>
     <div class="seg"><button data-act="setView" data-v="photos" class="${S.prefs.view==='photos'?'on':''}">Photos</button><button data-act="setView" data-v="couleurs" class="${S.prefs.view==='couleurs'?'on':''}">Couleurs</button></div></header>
   <div class="search"><input id="q" type="search" placeholder="Rechercher : soie, mariage, Zara…" value="${esc(u.q)}" autocomplete="off"></div>
@@ -238,8 +258,8 @@ function viewPlacard(){
 }
 function filteredItems(){
   const u=S.ui, q=norm(u.q);
-  return S.items.filter(i=>(u.cat==='all'||i.cat===u.cat)&&(!u.color||i.color===u.color)&&(!u.avail||i.status==='dispo')
-    &&(!q||norm(`${i.desc} ${pal(i.color).name} ${cat(i.cat).name} ${MOTIFS[i.motif]}`).includes(q)));
+  return S.items.filter(i=>(u.cat==='all'||i.cat===u.cat)&&(!u.color||cols(i).includes(u.color))&&(!u.avail||i.status==='dispo')
+    &&(!q||norm(`${i.desc} ${colNames(i)} ${cat(i.cat).name} ${MOTIFS[i.motif]}`).includes(q)));
 }
 function renderList(){
   const el=$('#list'); if(!el) return;
@@ -256,11 +276,11 @@ function renderList(){
 }
 function statusBadge(it){ return it.status!=='dispo'?`<span class="badge">${STATUS[it.status]}</span>`:''; }
 function photoTile(it){
-  return `<button class="tile ${it.status!=='dispo'?'off':''}" data-act="openItem" data-id="${it.id}" aria-label="${esc(label(it))}">${thumb(it)}<span class="dot" style="background:${pal(it.color).hex}"></span>${statusBadge(it)}</button>`;
+  return `<button class="tile ${it.status!=='dispo'?'off':''}" data-act="openItem" data-id="${it.id}" aria-label="${esc(label(it))}">${thumb(it)}${dots(it)}${statusBadge(it)}</button>`;
 }
 function colorTile(it){
-  const p=pal(it.color);
-  return `<button class="ctile ${it.motif==='imprime'?'print':''} ${it.status!=='dispo'?'off':''}" style="--c:${p.hex};--t:${textOn(p.hex)}" data-act="openItem" data-id="${it.id}"><span class="lbl">${esc(it.desc||p.name)}</span>${statusBadge(it)}</button>`;
+  const p=pal(cols(it)[0]), multi=cols(it).length>1;
+  return `<button class="ctile ${it.motif==='imprime'&&!multi?'print':''} ${multi?'multi':''} ${it.status!=='dispo'?'off':''}" style="--c:${bg(it)};--t:${multi?'#fff':textOn(p.hex)}" data-act="openItem" data-id="${it.id}"><span class="lbl">${esc(it.desc||colNames(it))}</span>${statusBadge(it)}</button>`;
 }
 
 // ---------------- Écran : Ajouter / modifier ----------------
@@ -275,24 +295,26 @@ function viewEdit(){
   <div class="field"><div class="lab">Catégorie <small>obligatoire</small></div>
     <div class="chips wrap">${S.categories.map(c=>`<button class="chip ${d.cat===c.id?'on':''}" data-act="dCat" data-id="${c.id}">${esc(c.name)}</button>`).join('')}</div></div>
 
-  <div class="field"><div class="lab">Couleur principale ${d.color?`<small>${pal(d.color).name}</small>`:'<small>à choisir</small>'}</div>
-    ${d.detected.length?`<div class="detected">Détectée :${d.detected.map(id=>`<button class="dchip ${d.color===id?'on':''}" data-act="dColor" data-id="${id}"><i style="background:${pal(id).hex}"></i>${pal(id).name}</button>`).join('')}</div>`:''}
-    <div class="palette">${PALETTE.map(p=>`<button class="pcol ${d.color===p.id?'on':''}" data-act="dColor" data-id="${p.id}"><i style="background:${p.hex};color:${textOn(p.hex)}">${d.color===p.id?'✓':''}</i>${p.name}</button>`).join('')}</div></div>
+  <div class="field"><div class="lab">Couleurs <small>${d.colors.length}/${MAXC} · ${d.photo?'détectée(s) depuis la photo':'obligatoire sans photo'}</small></div>
+    ${d.colors.length?`<div class="chosen">${d.colors.map((id,i)=>`<button class="dchip on" data-act="${i?'dMain':'noop'}" data-id="${id}"><i style="background:${pal(id).hex}"></i>${pal(id).name}${i?'':' <em>principale</em>'}</button>`).join('')}</div>
+      ${d.colors.length>1?'<p class="help" style="margin:0 0 10px">Touche une couleur secondaire pour en faire la principale.</p>':''}`:`<p class="help" style="margin:0 0 10px">${d.photo?'Aucune couleur reconnue : choisis-la ci-dessous.':'Pas de photo ? Choisis simplement la ou les couleurs de la pièce.'}</p>`}
+    ${d.detected.filter(id=>!d.colors.includes(id)).length?`<div class="detected">Aussi sur la photo :${d.detected.filter(id=>!d.colors.includes(id)).map(id=>`<button class="dchip" data-act="dColor" data-id="${id}"><i style="background:${pal(id).hex}"></i>+ ${pal(id).name}</button>`).join('')}</div>`:''}
+    <div class="palette">${PALETTE.map(p=>{const k=d.colors.indexOf(p.id);return `<button class="pcol ${k>=0?'on':''}" data-act="dColor" data-id="${p.id}"><i style="background:${p.hex};color:${textOn(p.hex)}">${k>=0?k+1:''}</i>${p.name}</button>`;}).join('')}</div></div>
 
   <div class="field"><div class="lab">Motif</div><div class="seg full">${Object.entries(MOTIFS).map(([k,v])=>`<button class="${d.motif===k?'on':''}" data-act="dMotif" data-v="${k}">${v}</button>`).join('')}</div></div>
   <div class="field"><div class="lab">Saison</div><div class="seg full">${Object.entries(SAISONS).map(([k,v])=>`<button class="${d.saison===k?'on':''}" data-act="dSaison" data-v="${k}">${v}</button>`).join('')}</div></div>
   <div class="field"><div class="lab">Description <small>facultatif</small></div>
     <textarea id="desc" rows="2" maxlength="140" placeholder="ex. chemise satinée col lavallière, offerte par Sara">${esc(d.desc)}</textarea></div>
 
-  <div class="sticky-cta"><button class="btn primary block" data-act="saveItem" ${d.cat&&d.color?'':'disabled'}>${editing?'Enregistrer les modifications':'Ajouter au placard'}</button></div>`;
+  <div class="sticky-cta"><button class="btn primary block" data-act="saveItem" ${d.cat&&d.colors.length?'':'disabled'}>${editing?'Enregistrer les modifications':'Ajouter au placard'}</button></div>`;
 }
 async function onPhoto(file){
   if(!file) return;
   try{
     const img=await loadImage(file);
     D.photo=resized(img,1000,.82); D.thumb=resized(img,360,.75);
-    D.detected=detectColors(img); D.color=D.detected[0]||D.color;
-    render(); toast(D.detected.length?`Couleur détectée : ${pal(D.color).name}`:'Choisis la couleur');
+    D.detected=detectColors(img); if(D.detected.length) D.colors=[D.detected[0]];
+    render(); toast(D.detected.length?`Couleur détectée : ${pal(D.colors[0]).name}`:'Choisis la couleur');
   }catch(e){
     console.error(e);
     const heic=/hei[cf]/i.test(file.type+' '+file.name);
@@ -300,10 +322,10 @@ async function onPhoto(file){
   }
 }
 async function saveItem(){
-  if(!D.cat||!D.color) return;
+  if(!D.cat||!D.colors.length){ toast(D.cat?'Ajoute une photo ou choisis une couleur':'Choisis une catégorie'); return; }
   const isNew=!D.id;
-  const it={...D,desc:(D.desc||'').trim(),id:D.id||uid(),createdAt:D.createdAt||Date.now()};
-  delete it.detected;
+  const it={...D,colors:[...D.colors],color:D.colors[0],desc:(D.desc||'').trim(),id:D.id||uid(),createdAt:D.createdAt||Date.now()};
+  delete it.detected; delete it.motifTouched;
   await dbPut('items',it);
   const i=S.items.findIndex(x=>x.id===it.id); if(i>=0) S.items[i]=it; else S.items.push(it);
   if(isNew){ D=newDraft(it.cat); render(); window.scrollTo(0,0); toast(`✓ Ajoutée (${S.items.length} pièces) — ajoute la suivante`); }
@@ -313,11 +335,11 @@ async function saveItem(){
 // ---------------- Écran : fiche pièce ----------------
 function viewPiece(id){
   const it=item(id); if(!it) return `<div class="empty"><p>Cette pièce n'existe plus.</p><a href="#/placard">Retour au placard</a></div>`;
-  const p=pal(it.color), outs=S.outfits.filter(o=>o.itemIds.includes(id));
+  const outs=S.outfits.filter(o=>o.itemIds.includes(id));
   return `<header class="top back"><button class="icon-btn" data-act="back" aria-label="Retour">‹</button><h1>${esc(cat(it.cat).name)}</h1><button class="link" data-act="editItem" data-id="${id}">Modifier</button></header>
-  <div class="hero">${it.photo?`<img src="${it.photo}" alt="">`:`<span class="noimg" style="background:${p.hex}"></span>`}</div>
+  <div class="hero">${it.photo?`<img src="${it.photo}" alt="">`:`<span class="noimg" style="background:${bg(it)}"></span>`}</div>
   <div class="card">
-    <div class="meta"><span class="sw" style="background:${p.hex}"></span><b>${p.name}</b><span class="pill">${MOTIFS[it.motif]}</span><span class="pill">${it.saison==='toutes'?'Toutes saisons':SAISONS[it.saison]}</span></div>
+    <div class="meta">${cols(it).map((c,i)=>`<span class="sw" style="background:${pal(c).hex}"></span>${i?pal(c).name:`<b>${pal(c).name}</b>`}`).join('')}<span class="pill">${MOTIFS[it.motif]}</span><span class="pill">${it.saison==='toutes'?'Toutes saisons':SAISONS[it.saison]}</span></div>
     ${it.desc?`<p class="desc">${esc(it.desc)}</p>`:''}
     <h3>Statut</h3>
     <div class="seg full">${Object.entries(STATUS).map(([k,v])=>`<button class="${it.status===k?'on':''}" data-act="setStatus" data-id="${id}" data-v="${k}">${v}</button>`).join('')}</div>
@@ -354,7 +376,7 @@ function viewComposer(){
     const list=avail.filter(i=>C.startCat==='all'||i.cat===C.startCat).sort((a,b)=>S.categories.findIndex(c=>c.id===a.cat)-S.categories.findIndex(c=>c.id===b.cat)||sortItems(a,b));
     return head+`<p class="muted" style="margin-top:0">Choisis une pièce de départ, l'appli te propose ce qui va avec parmi tes pièces disponibles.</p>
       <div class="chips"><button class="chip ${C.startCat==='all'?'on':''}" data-act="startCat" data-id="all">Tout</button>${cats.map(c=>`<button class="chip ${C.startCat===c.id?'on':''}" data-act="startCat" data-id="${c.id}">${esc(c.name)}</button>`).join('')}</div>
-      <div class="grid" style="margin-top:14px">${list.map(it=>`<button class="tile" data-act="pickStart" data-id="${it.id}">${thumb(it)}<span class="dot" style="background:${pal(it.color).hex}"></span></button>`).join('')}</div>`;
+      <div class="grid" style="margin-top:14px">${list.map(it=>`<button class="tile" data-act="pickStart" data-id="${it.id}">${thumb(it)}${dots(it)}</button>`).join('')}</div>`;
   }
   const roles=visibleRoles();
   const preview=ROLE_ORDER.filter(r=>C.chosen[r]).map(r=>{const it=item(C.chosen[r]);
@@ -368,7 +390,7 @@ function viewComposer(){
     return `<section class="slot"><h3>${ROLES[r]} ${sel?'<small>✓ choisi</small>':''}</h3>
       ${cands.length?`<div class="hs">${cands.map(c=>`<button class="cand ${sel===c.it.id?'on':''}" data-act="pick" data-role="${r}" data-id="${c.it.id}">
         <span class="tile">${thumb(c.it)}${others.length?`<span class="stars">${c.s>=1.8?'★★':c.s>=1?'★':'·'}</span>`:''}</span>
-        <span class="why" title="${esc(c.why)}">${esc(pal(c.it.color).name)}${others.length&&c.why!=='Couleur neutre'?' · '+c.why.toLowerCase():''}</span></button>`).join('')}</div>`
+        <span class="why" title="${esc(c.why)}">${esc(colNames(c.it))}${others.length&&c.why!=='Couleur neutre'?' · '+c.why.toLowerCase():''}</span></button>`).join('')}</div>`
       :`<p class="muted" style="margin:0">Aucune pièce disponible qui s'accorde.</p>`}</section>`;
   }).join('');
   return head+`<div class="preview">${preview}</div>
@@ -456,7 +478,7 @@ function viewReglages(){
   <div class="card"><h3 style="margin-top:0">Installer l'appli sur le téléphone</h3>
     <div class="help"><b>iPhone</b> (Safari) :<ol><li>Touche le bouton Partager</li><li>« Sur l'écran d'accueil »</li></ol>
     <b>Android</b> (Chrome) : menu ⋮ puis « Installer l'application ».</div></div>
-  <p class="muted" style="text-align:center;margin-top:18px">Mon placard · version 1.1</p>`;
+  <p class="muted" style="text-align:center;margin-top:18px">Mon placard · version 1.2</p>`;
 }
 async function fillStorage(){
   try{ const e=await navigator.storage.estimate(); const el=$('#storageInfo'); if(el&&e.usage!=null) el.textContent+=` · ${(e.usage/1048576).toFixed(1)} Mo utilisés`; }catch(e){}
@@ -495,9 +517,9 @@ async function importData(file){
   if(data.app!=='mon-placard'||!Array.isArray(data.items)){ toast("Ce fichier n'est pas une sauvegarde Mon placard"); return; }
   if(!await confirmSheet(`Remplacer le placard actuel par cette sauvegarde (${data.items.length} pièces, ${(data.outfits||[]).length} tenues) ?`,'Remplacer')) return;
   await dbClear('items'); await dbClear('outfits');
-  for(const it of data.items) await dbPut('items',it);
+  for(const it of data.items) await dbPut('items',migrate(it));
   for(const o of data.outfits||[]) await dbPut('outfits',o);
-  S.items=data.items; S.outfits=data.outfits||[];
+  data.items.forEach(migrate); S.items=data.items; S.outfits=data.outfits||[];
   if(Array.isArray(data.categories)&&data.categories.length){ S.categories=data.categories; await saveCats(); }
   toast('✓ Sauvegarde importée'); render();
 }
@@ -511,8 +533,14 @@ const A = {
   openItem:el=>{ location.hash='#/piece/'+el.dataset.id; },
   editItem:el=>{ location.hash='#/modifier/'+el.dataset.id; },
   dCat:el=>{ D.cat=el.dataset.id; render(); },
-  dColor:el=>{ D.color=el.dataset.id; render(); },
-  dMotif:el=>{ D.motif=el.dataset.v; render(); },
+  dColor:el=>{ const id=el.dataset.id, k=D.colors.indexOf(id);
+    if(k>=0) D.colors.splice(k,1);
+    else { if(D.colors.length>=MAXC){ toast(`${MAXC} couleurs maximum : retire-en une d'abord`); return; } D.colors.push(id); }
+    if(!D.motifTouched) D.motif=D.colors.length>1?'imprime':'uni';
+    render(); },
+  dMain:el=>{ const id=el.dataset.id; D.colors=[id,...D.colors.filter(x=>x!==id)]; render(); },
+  noop:()=>{},
+  dMotif:el=>{ D.motif=el.dataset.v; D.motifTouched=true; render(); },
   dSaison:el=>{ D.saison=el.dataset.v; render(); },
   saveItem,
   setStatus:async el=>{ const it=item(el.dataset.id); it.status=el.dataset.v; await dbPut('items',it); render(); toast(STATUS[it.status]); },
@@ -572,10 +600,10 @@ async function init(){
   S.categories=meta.categories||DEFAULT_CATS.map(c=>({...c}));
   if(!meta.categories) await saveCats();
   S.prefs=Object.assign({view:'photos'},meta.prefs||{});
-  S.items=await dbAll('items'); S.outfits=await dbAll('outfits');
+  S.items=(await dbAll('items')).map(migrate); S.outfits=await dbAll('outfits');
   if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{});
   onRoute();
   if('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
-window.Placard={S,dbPut,detectColors,resized,render:()=>render(),reload:async()=>{S.items=await dbAll('items');S.outfits=await dbAll('outfits');render();}};
+window.Placard={S,dbPut,detectColors,resized,render:()=>render(),reload:async()=>{S.items=(await dbAll('items')).map(migrate);S.outfits=await dbAll('outfits');render();}};
 init();
