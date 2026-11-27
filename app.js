@@ -79,8 +79,9 @@ const dbClear = s=>tx(s,'readwrite',st=>st.clear());
 // ---------------- État ----------------
 const S = {items:[],outfits:[],categories:[],prefs:{view:'photos'},
   ui:{cat:'all',color:null,avail:false,q:''},
-  tenuesUi:{occ:'all',ready:false}};
-let D = null;                                   // brouillon de pièce
+  tenuesUi:{occ:'all',ready:false}, wishes:[]};
+let D = null;
+let W = null;                                   // brouillon d'article à acheter                                   // brouillon de pièce
 let C = {chosen:{},showAll:false,editing:null,startCat:'all'}; // composition en cours
 
 // ---------------- Utilitaires ----------------
@@ -112,6 +113,10 @@ function relDay(iso){
   if(d<=0) return "aujourd'hui"; if(d===1) return 'hier'; if(d<31) return `il y a ${d} jours`;
   return 'le '+new Date(iso).toLocaleDateString('fr-FR',{day:'numeric',month:'short'});
 }
+const daysSince=iso=>Math.round((new Date(today())-new Date(iso))/864e5);
+/** Dates où la pièce a été portée (seule ou dans une tenue). */
+function wornDates(it){ const st=new Set(it.worn||[]); S.outfits.forEach(o=>{ if(o.itemIds.includes(it.id)) (o.worn||[]).forEach(d=>st.add(d)); }); return [...st].sort(); }
+function lastWorn(it){ const w=wornDates(it); return w[w.length-1]||null; }
 let toastT;
 function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toastT); toastT=setTimeout(()=>t.classList.remove('show'),2300); }
 
@@ -152,8 +157,11 @@ function detectColors(img){
     if(i<3||y<3||i>=N-3||y>=N-3) border.push(L);
     else if(i>N*.18&&i<N*.82&&y>N*.12&&y<N*.88) inner.push(L);
   }
-  const bg=[0,1,2].map(j=>border.reduce((s,l)=>s+l[j],0)/(border.length||1));
-  let fg=inner.filter(l=>dE(l,bg)>14); if(fg.length<inner.length*.12) fg=inner;
+  let fg=inner;
+  if(border.length>N*2){ // fond opaque : on l'écarte ; fond transparent : déjà ignoré
+    const bgc=[0,1,2].map(j=>border.reduce((s,l)=>s+l[j],0)/border.length);
+    const f=inner.filter(l=>dE(l,bgc)>14); if(f.length>=inner.length*.12) fg=f;
+  }
   const cand=PALETTE.filter(p=>!p.noAuto), count={};
   for(const l of fg){ let best=null,bd=1e9; for(const p of cand){const e=dE(l,PAL[p.id].lab); if(e<bd){bd=e;best=p.id;}} count[best]=(count[best]||0)+1; }
   const tot=fg.length||1;
@@ -209,7 +217,7 @@ async function loadImage(file){
 function resized(img,max,q){
   const w=img.naturalWidth||img.width,h=img.naturalHeight||img.height,s=Math.min(1,max/Math.max(w,h));
   const c=document.createElement('canvas'); c.width=Math.round(w*s); c.height=Math.round(h*s);
-  const x=c.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(img,0,0,c.width,c.height);
+  const x=c.getContext('2d'); x.fillStyle='#f4efe8'; x.fillRect(0,0,c.width,c.height); x.drawImage(img,0,0,c.width,c.height);
   return c.toDataURL('image/jpeg',q);
 }
 
@@ -217,7 +225,12 @@ function resized(img,max,q){
 function route(){ const [name,...r]=(location.hash.slice(2)||'placard').split('/'); return {name,arg:r.join('/')}; }
 function onRoute(){
   const {name,arg}=route();
-  if(name==='ajouter') D=newDraft();
+  if(name==='ajouter'){
+    D=newDraft();
+    const w=arg.startsWith('w:')&&S.wishes.find(x=>x.id===arg.slice(2));
+    if(w){ D=newDraft(w.cat); D.colors=[...w.colors]; D.desc=w.note||''; D.fromWish=w.id; D.keepColors=w.colors.length>0; D.motif=w.colors.length>1?'imprime':'uni'; }
+  }
+  if(name==='souhait'){ if(!W||!W.keep) W=newWish(); W.keep=false; }
   if(name==='modifier'){ const it=item(arg); D=it?{...it,colors:[...cols(it)],detected:[],motifTouched:true}:newDraft(); }
   render(); window.scrollTo(0,0);
 }
@@ -228,32 +241,38 @@ function back(){ if(history.length>1) history.back(); else location.hash='#/plac
 
 function render(){
   const {name,arg}=route(); const v=$('#view');
-  const tab={placard:'placard',piece:'placard',tenues:'tenues',ajouter:'ajouter',modifier:'placard',composer:'composer',reglages:'reglages'}[name]||'placard';
+  const tab={placard:'placard',piece:'placard',tenues:'tenues',ajouter:'ajouter',modifier:'placard',composer:'composer',reglages:'placard',stats:'placard',achats:'achats',souhait:'achats'}[name]||'placard';
   document.querySelectorAll('#nav a').forEach(a=>a.classList.toggle('on',a.dataset.tab===tab));
+  const wb=$('#wishBadge'); if(wb){ wb.textContent=S.wishes.length||''; wb.hidden=!S.wishes.length; }
   if(name==='piece') v.innerHTML=viewPiece(arg);
   else if(name==='ajouter'||name==='modifier') v.innerHTML=viewEdit();
   else if(name==='composer') v.innerHTML=viewComposer();
   else if(name==='tenues') v.innerHTML=viewTenues();
   else if(name==='reglages') { v.innerHTML=viewReglages(); fillStorage(); }
+  else if(name==='stats') v.innerHTML=viewStats();
+  else if(name==='achats') v.innerHTML=viewAchats();
+  else if(name==='souhait') v.innerHTML=viewSouhait();
   else { v.innerHTML=viewPlacard(); renderList(); }
 }
 
 // ---------------- Écran : Mon placard ----------------
 function viewPlacard(){
   const u=S.ui, total=S.items.length;
-  if(!total) return `<header class="top"><h1>Mon placard</h1></header>
+  if(!total) return `<header class="top"><h1>Mon placard</h1><div class="hdr-icons"><a class="icon-btn" href="#/stats" aria-label="Statistiques">📊</a><a class="icon-btn" href="#/reglages" aria-label="Réglages">⚙️</a></div></header>
     <div class="empty"><div class="big">👗</div><h3>Ton placard est encore vide</h3>
     <p>Prends en photo tes vêtements un par un : la couleur est détectée toute seule.</p>
     <a class="btn primary" href="#/ajouter" style="text-decoration:none">Ajouter ma première pièce</a></div>`;
   const counts={}; S.items.forEach(i=>counts[i.cat]=(counts[i.cat]||0)+1);
   const colors=[...new Set(S.items.flatMap(cols))].sort((a,b)=>pal(a).i-pal(b).i);
-  return `<header class="top"><h1>Mon placard</h1>
-    <div class="seg"><button data-act="setView" data-v="photos" class="${S.prefs.view==='photos'?'on':''}">Photos</button><button data-act="setView" data-v="couleurs" class="${S.prefs.view==='couleurs'?'on':''}">Couleurs</button></div></header>
+  const nL=S.items.filter(i=>i.status==='linge').length;
+  return `<header class="top"><h1>Mon placard</h1><div class="hdr-icons"><a class="icon-btn" href="#/stats" aria-label="Statistiques">📊</a><a class="icon-btn" href="#/reglages" aria-label="Réglages">⚙️</a></div></header>
   <div class="search"><input id="q" type="search" placeholder="Rechercher : soie, mariage, Zara…" value="${esc(u.q)}" autocomplete="off"></div>
   <div class="chips"><button class="chip ${u.cat==='all'?'on':''}" data-act="fCat" data-id="all">Tout<b>${total}</b></button>
     ${S.categories.map(c=>`<button class="chip ${u.cat===c.id?'on':''} ${counts[c.id]?'':'zero'}" data-act="fCat" data-id="${c.id}">${esc(c.name)}<b>${counts[c.id]||0}</b></button>`).join('')}</div>
   <div class="chips">${colors.map(id=>`<button class="cdot ${u.color===id?'on':''}" style="background:${pal(id).hex}" data-act="fColor" data-id="${id}" aria-label="${pal(id).name}" title="${pal(id).name}"></button>`).join('')}</div>
-  <label class="toggle"><input type="checkbox" id="avail" ${u.avail?'checked':''}> Disponibles seulement</label>
+  <div class="row2"><label class="toggle"><input type="checkbox" id="avail" ${u.avail?'checked':''}> Disponibles</label>
+    <div class="seg"><button data-act="setView" data-v="photos" class="${S.prefs.view==='photos'?'on':''}">Photos</button><button data-act="setView" data-v="couleurs" class="${S.prefs.view==='couleurs'?'on':''}">Couleurs</button></div></div>
+  ${nL?`<div class="banner">🧺 <span><b>${nL}</b> pièce${nL>1?'s':''} au linge</span><button class="btn small primary" data-act="laundryDone">C'est propre</button></div>`:''}
   <div id="list"></div>`;
 }
 function filteredItems(){
@@ -286,11 +305,15 @@ function colorTile(it){
 // ---------------- Écran : Ajouter / modifier ----------------
 function viewEdit(){
   const d=D, editing=!!d.id;
+  const wish=d.fromWish&&S.wishes.find(x=>x.id===d.fromWish);
   return `<header class="top back"><button class="icon-btn" data-act="back" aria-label="Retour">‹</button><h1>${editing?'Modifier la pièce':'Nouvelle pièce'}</h1><span style="width:40px"></span></header>
-  ${d.photo?`<div class="photo-prev"><img src="${d.photo}" alt=""><span class="chg"><label>📸 Reprendre<input type="file" accept="image/*" capture="environment" class="photo-in" hidden></label><label>🖼 Galerie<input type="file" accept="image/*" class="photo-in" hidden></label></span></div>`
+  ${wish?`<div class="banner">🛍️ <span>Depuis ta liste : <b>${esc(wishTitle(wish))}</b>. Prends-le en photo et valide.</span></div>`:''}
+  ${d.photo?`<div class="photo-prev"><img src="${d.photo}" alt=""><span class="chg"><label>📸 Reprendre<input type="file" accept="image/*" capture="environment" class="photo-in" hidden></label><label>🖼 Galerie<input type="file" accept="image/*" class="photo-in" hidden></label><label data-act="paste">📋 Coller</label></span></div>`
     :`<div class="photo-pick"><span class="ico">📷</span>Ajoute une photo de la pièce<small class="muted" style="font-weight:400">Pose-la à plat sur un fond uni, bien éclairée</small>
       <div class="pick-btns"><label class="btn primary">📸 Prendre une photo<input type="file" accept="image/*" capture="environment" class="photo-in" hidden></label>
-      <label class="btn ghost">🖼 Galerie<input type="file" accept="image/*" class="photo-in" hidden></label></div></div>`}
+      <label class="btn ghost">🖼 Galerie<input type="file" accept="image/*" class="photo-in" hidden></label>
+      <button class="btn ghost" data-act="paste">📋 Coller</button></div>
+      <small class="muted tip">Astuce iPhone : dans Photos, appui long sur le vêtement → Copier, puis « Coller » ici. Le fond est retiré.</small></div>`}
 
   <div class="field"><div class="lab">Catégorie <small>obligatoire</small></div>
     <div class="chips wrap">${S.categories.map(c=>`<button class="chip ${d.cat===c.id?'on':''}" data-act="dCat" data-id="${c.id}">${esc(c.name)}</button>`).join('')}</div></div>
@@ -313,21 +336,32 @@ async function onPhoto(file){
   try{
     const img=await loadImage(file);
     D.photo=resized(img,1000,.82); D.thumb=resized(img,360,.75);
-    D.detected=detectColors(img); if(D.detected.length) D.colors=[D.detected[0]];
-    render(); toast(D.detected.length?`Couleur détectée : ${pal(D.colors[0]).name}`:'Choisis la couleur');
+    D.detected=detectColors(img);
+    if(D.keepColors&&D.colors.length){ render(); toast('Photo ajoutée'); }
+    else { if(D.detected.length) D.colors=[D.detected[0]]; render(); toast(D.detected.length?`Couleur détectée : ${pal(D.colors[0]).name}`:'Choisis la couleur'); }
   }catch(e){
     console.error(e);
-    const heic=/hei[cf]/i.test(file.type+' '+file.name);
+    const heic=/hei[cf]/i.test((file.type||'')+' '+(file.name||''));
     toast(heic?"Format HEIC non lu : choisis une photo JPEG, ou désactive « photos haute efficacité » dans l'appareil photo":"Impossible de lire cette photo ("+(e&&e.name||'erreur')+")");
   }
+}
+async function pastePhoto(){
+  try{
+    if(!navigator.clipboard||!navigator.clipboard.read) throw new Error('nosupport');
+    const list=await navigator.clipboard.read();
+    for(const ci of list){ const t=ci.types.find(t=>t.startsWith('image/')); if(t){ const blob=await ci.getType(t); return onPhoto(new File([blob],'colle.png',{type:t})); } }
+    toast("Rien à coller : copie d'abord une image");
+  }catch(e){ toast(e.message==='nosupport'?"Ce navigateur ne permet pas de coller une image ici":"Rien à coller : dans Photos, appui long sur le vêtement → Copier"); }
 }
 async function saveItem(){
   if(!D.cat||!D.colors.length){ toast(D.cat?'Ajoute une photo ou choisis une couleur':'Choisis une catégorie'); return; }
   const isNew=!D.id;
   const it={...D,colors:[...D.colors],color:D.colors[0],desc:(D.desc||'').trim(),id:D.id||uid(),createdAt:D.createdAt||Date.now()};
-  delete it.detected; delete it.motifTouched;
+  const fromWish=it.fromWish;
+  delete it.detected; delete it.motifTouched; delete it.fromWish; delete it.keepColors;
   await dbPut('items',it);
   const i=S.items.findIndex(x=>x.id===it.id); if(i>=0) S.items[i]=it; else S.items.push(it);
+  if(isNew&&fromWish){ S.wishes=S.wishes.filter(w=>w.id!==fromWish); await saveWishes(); toast('✓ Ajoutée au placard et retirée de ta liste'); location.hash='#/piece/'+it.id; return; }
   if(isNew){ D=newDraft(it.cat); render(); window.scrollTo(0,0); toast(`✓ Ajoutée (${S.items.length} pièces) — ajoute la suivante`); }
   else { toast('✓ Modifications enregistrées'); history.back(); }
 }
@@ -341,9 +375,11 @@ function viewPiece(id){
   <div class="card">
     <div class="meta">${cols(it).map((c,i)=>`<span class="sw" style="background:${pal(c).hex}"></span>${i?pal(c).name:`<b>${pal(c).name}</b>`}`).join('')}<span class="pill">${MOTIFS[it.motif]}</span><span class="pill">${it.saison==='toutes'?'Toutes saisons':SAISONS[it.saison]}</span></div>
     ${it.desc?`<p class="desc">${esc(it.desc)}</p>`:''}
+    <p class="muted" style="margin:10px 0 0">${(()=>{const w=wornDates(it);return w.length?`Portée ${w.length} fois · dernière fois ${relDay(w[w.length-1])}`:'Pas encore portée';})()}</p>
     <h3>Statut</h3>
     <div class="seg full">${Object.entries(STATUS).map(([k,v])=>`<button class="${it.status===k?'on':''}" data-act="setStatus" data-id="${id}" data-v="${k}">${v}</button>`).join('')}</div>
     <button class="btn primary block" style="margin-top:16px" data-act="matchFrom" data-id="${id}">✨ Qu'est-ce qui va avec ?</button>
+    ${it.status==='dispo'?`<button class="btn block" style="margin-top:10px" data-act="wearItem" data-id="${id}">👗 Je la porte aujourd'hui</button>`:''}
   </div>
   <div class="card"><h3 style="margin-top:0">Dans mes tenues <small class="muted">${outs.length}</small></h3>
     ${outs.length?outs.map(miniOutfit).join(''):'<p class="muted" style="margin:0">Pas encore utilisée dans une tenue enregistrée.</p>'}</div>
@@ -368,13 +404,14 @@ function cleanChosen(){ for(const r in C.chosen){ const it=item(C.chosen[r]); if
 function viewComposer(){
   cleanChosen();
   const chosenIds=Object.values(C.chosen);
-  const head=`<header class="top"><h1>${C.editing?'Modifier la tenue':'Composer'}</h1>${chosenIds.length?`<button class="link" data-act="resetCompo">Recommencer</button>`:''}</header>`;
+  const head=`<header class="top"><h1>${C.editing?'Modifier la tenue':C.random?'Tenue du jour':'Composer'}</h1>${chosenIds.length?`<button class="link" data-act="resetCompo">Recommencer</button>`:''}</header>`;
   const avail=S.items.filter(i=>i.status==='dispo');
   if(!avail.length) return head+`<div class="empty"><p>Aucune pièce disponible pour l'instant.</p><a class="btn primary" href="#/ajouter" style="text-decoration:none">Ajouter des pièces</a></div>`;
   if(!chosenIds.length){
     const cats=S.categories.filter(c=>avail.some(i=>i.cat===c.id));
     const list=avail.filter(i=>C.startCat==='all'||i.cat===C.startCat).sort((a,b)=>S.categories.findIndex(c=>c.id===a.cat)-S.categories.findIndex(c=>c.id===b.cat)||sortItems(a,b));
-    return head+`<p class="muted" style="margin-top:0">Choisis une pièce de départ, l'appli te propose ce qui va avec parmi tes pièces disponibles.</p>
+    return head+`<button class="dice" data-act="genOutfit"><span class="d">🎲</span><span><b>Tenue du jour</b><small>Je suis pressée : propose-moi une tenue complète</small></span></button>
+      <p class="muted">Ou choisis une pièce de départ, l'appli te propose ce qui va avec parmi tes pièces disponibles.</p>
       <div class="chips"><button class="chip ${C.startCat==='all'?'on':''}" data-act="startCat" data-id="all">Tout</button>${cats.map(c=>`<button class="chip ${C.startCat===c.id?'on':''}" data-act="startCat" data-id="${c.id}">${esc(c.name)}</button>`).join('')}</div>
       <div class="grid" style="margin-top:14px">${list.map(it=>`<button class="tile" data-act="pickStart" data-id="${it.id}">${thumb(it)}${dots(it)}</button>`).join('')}</div>`;
   }
@@ -391,13 +428,31 @@ function viewComposer(){
       ${cands.length?`<div class="hs">${cands.map(c=>`<button class="cand ${sel===c.it.id?'on':''}" data-act="pick" data-role="${r}" data-id="${c.it.id}">
         <span class="tile">${thumb(c.it)}${others.length?`<span class="stars">${c.s>=1.8?'★★':c.s>=1?'★':'·'}</span>`:''}</span>
         <span class="why" title="${esc(c.why)}">${esc(colNames(c.it))}${others.length&&c.why!=='Couleur neutre'?' · '+c.why.toLowerCase():''}</span></button>`).join('')}</div>`
-      :`<p class="muted" style="margin:0">Aucune pièce disponible qui s'accorde.</p>`}</section>`;
+      :`<p class="muted" style="margin:0 0 8px">Aucune pièce disponible qui s'accorde.</p><button class="btn ghost small" data-act="wishFromSlot" data-role="${r}">🛍️ Ajouter à ma liste d'achats</button>`}</section>`;
   }).join('');
   return head+`<div class="preview">${preview}</div>
+    ${C.random?`<button class="btn block" style="margin:4px 0 6px" data-act="genOutfit">🔀 Une autre tenue</button>`:''}
     <div class="legend">★★ très bien assorti · ★ ça peut marcher</div>
     <label class="toggle"><input type="checkbox" id="showAll" ${C.showAll?'checked':''}> Afficher aussi les pièces moins assorties</label>
     ${slots}
-    <div class="sticky-cta"><button class="btn primary block" data-act="saveOutfit" ${chosenIds.length>=2?'':'disabled'}>${C.editing?'Mettre à jour la tenue':'Enregistrer cette tenue'} (${chosenIds.length} pièce${chosenIds.length>1?'s':''})</button></div>`;
+    <div class="sticky-cta"><div class="cta2"><button class="btn" data-act="wearCompo">👗 Je la porte</button><button class="btn primary" data-act="saveOutfit" ${chosenIds.length>=2?'':'disabled'}>${C.editing?'Mettre à jour':'Enregistrer'} (${chosenIds.length})</button></div></div>`;
+}
+function pickWeighted(arr){ const tot=arr.reduce((s,a)=>s+a.w,0); let r=Math.random()*tot; for(const a of arr){ r-=a.w; if(r<=0) return a; } return arr[arr.length-1]; }
+function itemWeight(it){ const l=lastWorn(it); return l&&daysSince(l)<4?0.25:1; }
+/** Tenue complète au hasard parmi les pièces disponibles, en respectant les règles de couleurs. */
+function generateOutfit(){
+  const avail=S.items.filter(i=>i.status==='dispo'), by=r=>avail.filter(i=>roleOf(i)===r);
+  const nH=Math.min(by('haut').length,by('bas').length), nC=by('complet').length;
+  if(!nH&&!nC) return null;
+  const order=(nC&&(!nH||Math.random()<nC/(nC+nH)))?['complet']:['haut','bas'];
+  const ch={}; ch[order[0]]=pickWeighted(by(order[0]).map(i=>({i,w:itemWeight(i)}))).i.id;
+  for(const r of [...order.slice(1),'couche','veste','foulard','chaussures','sac']){
+    if((r==='couche'||r==='veste')&&Math.random()<0.6) continue;
+    const others=Object.values(ch).map(item);
+    const c=by(r).map(i=>({i,...scoreVs(i,others)})).filter(x=>x.s>=1);
+    if(c.length) ch[r]=pickWeighted(c.map(x=>({...x,w:(x.s>=1.8?3:1)*itemWeight(x.i)}))).i.id;
+  }
+  return ch;
 }
 function startFrom(id){ const it=item(id); if(!it) return; C={chosen:{[roleOf(it)]:id},showAll:false,editing:null,startCat:'all'}; }
 function saveOutfitSheet(){
@@ -431,7 +486,7 @@ function outfitState(o){
 }
 function viewTenues(){
   const u=S.tenuesUi;
-  const head=`<header class="top"><h1>Mes tenues</h1></header>`;
+  const head=`<header class="top"><h1>Mes tenues</h1><button class="btn small" data-act="genOutfit">🎲 Tenue du jour</button></header>`;
   if(!S.outfits.length) return head+`<div class="empty"><div class="big">✨</div><h3>Aucune tenue enregistrée</h3>
     <p>Compose une tenue et enregistre-la : tu la retrouveras ici les jours où tu es pressée.</p>
     <a class="btn primary" href="#/composer" style="text-decoration:none">Composer une tenue</a></div>`;
@@ -463,7 +518,7 @@ function outfitCard({o,its,missing,ready,last}){
 // ---------------- Écran : réglages ----------------
 function viewReglages(){
   const counts={}; S.items.forEach(i=>counts[i.cat]=(counts[i.cat]||0)+1);
-  return `<header class="top"><h1>Réglages</h1></header>
+  return `<header class="top back"><button class="icon-btn" data-act="back" aria-label="Retour">‹</button><h1>Réglages</h1><span style="width:40px"></span></header>
   <div class="card"><h3 style="margin-top:0">Catégories</h3>
     ${S.categories.map((c,i)=>`<div class="row"><div class="grow"><b>${esc(c.name)}</b><small>${ROLES[c.role]} · ${counts[c.id]||0} pièce${(counts[c.id]||0)>1?'s':''}</small></div>
       <button class="btn ghost small" data-act="catUp" data-i="${i}" ${i?'':'disabled'} aria-label="Monter">↑</button>
@@ -474,11 +529,11 @@ function viewReglages(){
     <p class="help">Tes données restent uniquement sur ce téléphone. Exporte une sauvegarde de temps en temps (dans Fichiers ou iCloud), surtout avant de changer de téléphone.</p>
     <div class="stack" style="margin-top:12px"><button class="btn primary block" data-act="export">Exporter mon placard</button>
     <label class="btn ghost block" style="text-align:center">Importer une sauvegarde<input type="file" accept=".json,application/json" id="importFile" hidden></label></div>
-    <p class="help" id="storageInfo">${S.items.length} pièces · ${S.outfits.length} tenues</p></div>
+    <p class="help" id="storageInfo">${S.items.length} pièces · ${S.outfits.length} tenues · ${S.wishes.length} achats prévus</p></div>
   <div class="card"><h3 style="margin-top:0">Installer l'appli sur le téléphone</h3>
     <div class="help"><b>iPhone</b> (Safari) :<ol><li>Touche le bouton Partager</li><li>« Sur l'écran d'accueil »</li></ol>
     <b>Android</b> (Chrome) : menu ⋮ puis « Installer l'application ».</div></div>
-  <p class="muted" style="text-align:center;margin-top:18px">Mon placard · version 1.2</p>`;
+  <p class="muted" style="text-align:center;margin-top:18px">Mon placard · version 1.3</p>`;
 }
 async function fillStorage(){
   try{ const e=await navigator.storage.estimate(); const el=$('#storageInfo'); if(el&&e.usage!=null) el.textContent+=` · ${(e.usage/1048576).toFixed(1)} Mo utilisés`; }catch(e){}
@@ -502,7 +557,7 @@ function catSheet(c){
   });
 }
 async function exportData(){
-  const data={app:'mon-placard',version:1,exportedAt:new Date().toISOString(),categories:S.categories,items:S.items,outfits:S.outfits};
+  const data={app:'mon-placard',version:2,exportedAt:new Date().toISOString(),categories:S.categories,items:S.items,outfits:S.outfits,wishes:S.wishes};
   const name=`placard-${today()}.json`;
   const file=new File([JSON.stringify(data)],name,{type:'application/json'});
   if(navigator.canShare&&navigator.canShare({files:[file]})){
@@ -521,7 +576,85 @@ async function importData(file){
   for(const o of data.outfits||[]) await dbPut('outfits',o);
   data.items.forEach(migrate); S.items=data.items; S.outfits=data.outfits||[];
   if(Array.isArray(data.categories)&&data.categories.length){ S.categories=data.categories; await saveCats(); }
+  S.wishes=Array.isArray(data.wishes)?data.wishes:[]; await saveWishes();
   toast('✓ Sauvegarde importée'); render();
+}
+
+// ---------------- Porter / linge ----------------
+const LAUNDRY_ROLES=['haut','bas','complet','couche','foulard'];
+async function wearItems(ids,outfitId){
+  const d=today();
+  for(const id of ids){ const it=item(id); if(!it) continue; it.worn=it.worn||[]; if(!it.worn.includes(d)) it.worn.push(d); await dbPut('items',it); }
+  if(outfitId){ const o=S.outfits.find(x=>x.id===outfitId); if(o){ o.worn=o.worn||[]; if(!o.worn.includes(d)) o.worn.push(d); await dbPut('outfits',o); } }
+  render();
+  const its=ids.map(item).filter(i=>i&&i.status==='dispo');
+  if(its.length) laundrySheet(its,true); else toast('Bonne journée !');
+}
+function laundrySheet(its,afterWear){
+  const pre=new Set(afterWear?its.filter(i=>LAUNDRY_ROLES.includes(roleOf(i))).map(i=>i.id):its.map(i=>i.id));
+  sheet(`<h3>${afterWear?'Bonne journée ! 👋':'Linge propre 🧺'}</h3>
+    <p class="help" style="margin:0 0 10px">${afterWear?"C'est noté pour aujourd'hui. Quelles pièces passent au linge ce soir ?":'Coche les pièces lavées et rangées : elles redeviennent disponibles.'}</p>
+    <div class="checklist">${its.map(i=>`<label class="ck"><input type="checkbox" value="${i.id}" ${pre.has(i.id)?'checked':''}><span class="ckimg">${thumb(i)}</span><span class="grow">${esc(label(i))}</span></label>`).join('')}</div>
+    <div class="sheet-actions"><button class="btn ghost" id="l-no">${afterWear?'Non merci':'Annuler'}</button><button class="btn primary" id="l-ok">${afterWear?'Mettre au linge':'Remettre disponible'}</button></div>`,el=>{
+    el.querySelector('#l-no').onclick=closeSheet;
+    el.querySelector('#l-ok').onclick=async()=>{
+      const ids=[...el.querySelectorAll('.checklist input:checked')].map(x=>x.value);
+      for(const id of ids){ const it=item(id); it.status=afterWear?'linge':'dispo'; await dbPut('items',it); }
+      closeSheet(); render(); if(ids.length) toast(afterWear?`🧺 ${ids.length} pièce${ids.length>1?'s':''} au linge`:`✓ ${ids.length} pièce${ids.length>1?'s':''} de nouveau disponible${ids.length>1?'s':''}`);
+    };
+  });
+}
+
+// ---------------- Écran : statistiques ----------------
+function viewStats(){
+  const head=`<header class="top back"><button class="icon-btn" data-act="back" aria-label="Retour">‹</button><h1>En chiffres</h1><span style="width:40px"></span></header>`;
+  if(!S.items.length) return head+'<div class="empty"><p>Ajoute des pièces pour voir tes statistiques.</p></div>';
+  const st={dispo:0,linge:0,pretee:0}; S.items.forEach(i=>st[i.status]=(st[i.status]||0)+1);
+  const info=S.items.map(i=>{const w=wornDates(i), last=w[w.length-1]; return {i,count:w.length,last,since:daysSince(last||new Date(i.createdAt).toISOString().slice(0,10))};});
+  const forgotten=info.filter(x=>x.since>=30).sort((a,b)=>b.since-a.since);
+  const top=info.filter(x=>x.count>0).sort((a,b)=>b.count-a.count).slice(0,10);
+  const byColor={}; S.items.forEach(i=>{const c=cols(i)[0]; byColor[c]=(byColor[c]||0)+1;});
+  const colorRows=Object.entries(byColor).sort((a,b)=>b[1]-a[1]), maxC=colorRows[0][1];
+  const catRows=S.categories.map(c=>[c,S.items.filter(i=>i.cat===c.id).length]).filter(([,n])=>n), maxK=Math.max(...catRows.map(([,n])=>n));
+  const mini=(x,txt)=>`<button class="cand" data-act="openItem" data-id="${x.i.id}"><span class="tile">${thumb(x.i)}</span><span class="why">${txt}</span></button>`;
+  return head+`<div class="kpis"><div><b>${S.items.length}</b><small>pièces</small></div><div><b>${st.dispo}</b><small>disponibles</small></div><div><b>${st.linge}</b><small>au linge</small></div><div><b>${st.pretee}</b><small>prêtées</small></div></div>
+  <div class="card"><h3 style="margin-top:0">À redécouvrir <small class="muted">${forgotten.length}</small></h3>
+    ${forgotten.length?`<p class="help" style="margin:0 0 10px">Pas portées depuis au moins un mois. Et si tu en ressortais une aujourd'hui ?</p><div class="hs">${forgotten.slice(0,30).map(x=>mini(x,x.last?`il y a ${x.since} j`:'jamais portée')).join('')}</div>`
+    :`<p class="help" style="margin:0">Rien d'oublié pour l'instant. Les pièces que tu ne portes pas pendant 30 jours apparaîtront ici.</p>`}</div>
+  <div class="card"><h3 style="margin-top:0">Les plus portées</h3>
+    ${top.length?`<div class="hs">${top.map(x=>mini(x,`${x.count} fois`)).join('')}</div>`:`<p class="help" style="margin:0">Touche « Je la porte aujourd'hui » sur une tenue ou une pièce : l'appli commence à compter.</p>`}</div>
+  <div class="card"><h3 style="margin-top:0">Par couleur principale</h3>${colorRows.map(([c,n])=>`<button class="bar" data-act="statColor" data-id="${c}"><i class="sw" style="background:${pal(c).hex}"></i><span class="bl">${pal(c).name}</span><span class="bt"><span style="width:${Math.max(4,n/maxC*100)}%"></span></span><b>${n}</b></button>`).join('')}</div>
+  <div class="card"><h3 style="margin-top:0">Par catégorie</h3>${catRows.map(([c,n])=>`<button class="bar" data-act="statCat" data-id="${c.id}"><span class="bl">${esc(c.name)}</span><span class="bt"><span style="width:${Math.max(4,n/maxK*100)}%"></span></span><b>${n}</b></button>`).join('')}</div>`;
+}
+
+// ---------------- Écrans : liste d'achats ----------------
+async function saveWishes(){ await dbPut('meta',{key:'wishes',value:S.wishes}); }
+function newWish(){ return {id:null,cat:null,colors:[],note:'',suggest:null}; }
+function wishTitle(w){ return `${singular(cat(w.cat).name)}${w.colors.length?' · '+w.colors.map(c=>pal(c).name.toLowerCase()).join(', '):''}`; }
+function similar(c,colors){ return S.items.filter(i=>i.cat===c&&(!colors.length||cols(i).some(x=>colors.includes(x)))); }
+function viewAchats(){
+  const head=`<header class="top"><h1>Mes achats</h1>${S.wishes.length?'<button class="btn primary small" data-act="newWish">+ Ajouter</button>':''}</header>`;
+  if(!S.wishes.length) return head+`<div class="empty"><div class="big">🛍️</div><h3>Ta liste est vide</h3>
+    <p>Note ici ce qu'il te manque : un pantalon vert, un foulard noir… Une fois acheté, tu l'ajoutes au placard en un geste.</p>
+    <button class="btn primary" data-act="newWish">Ajouter un article</button></div>`;
+  const list=[...S.wishes].sort((a,b)=>S.categories.findIndex(c=>c.id===a.cat)-S.categories.findIndex(c=>c.id===b.cat)||a.createdAt-b.createdAt);
+  return head+`<p class="muted" style="margin-top:0">${S.wishes.length} article${S.wishes.length>1?'s':''} à acheter</p>`+list.map(w=>{
+    const sim=similar(w.cat,w.colors);
+    return `<article class="wcard"><span class="wsw" style="background:${w.colors.length?bg(w):'repeating-linear-gradient(45deg,#e8ded3 0 6px,#f6f1ea 6px 12px)'}"></span>
+      <div class="grow"><b>${esc(wishTitle(w))}</b>${w.note?`<small>${esc(w.note)}</small>`:''}
+      ${sim.length?`<button class="link dup" data-act="seeSimilar" data-id="${w.id}">⚠ Tu en as déjà ${sim.length} : voir</button>`:''}
+      <div class="oactions"><button class="btn primary small" data-act="bought" data-id="${w.id}">✓ Je l'ai acheté</button><button class="btn ghost small" data-act="editWish" data-id="${w.id}" aria-label="Modifier">✎</button><button class="btn ghost small" data-act="delWish" data-id="${w.id}" aria-label="Supprimer">🗑</button></div></div></article>`;}).join('');
+}
+function viewSouhait(){
+  const w=W, sim=w.cat?similar(w.cat,w.colors):[];
+  return `<header class="top back"><button class="icon-btn" data-act="back" aria-label="Retour">‹</button><h1>${w.id?"Modifier l'article":'À acheter'}</h1><span style="width:40px"></span></header>
+  <div class="field" style="margin-top:6px"><div class="lab">Catégorie <small>obligatoire</small></div><div class="chips wrap">${S.categories.map(c=>`<button class="chip ${w.cat===c.id?'on':''}" data-act="wCat" data-id="${c.id}">${esc(c.name)}</button>`).join('')}</div></div>
+  ${w.suggest&&w.suggest.length?`<div class="field"><div class="lab">Couleurs qui iraient avec la tenue</div><div class="detected">${w.suggest.map(id=>`<button class="dchip ${w.colors.includes(id)?'on':''}" data-act="wColor" data-id="${id}"><i style="background:${pal(id).hex}"></i>${pal(id).name}</button>`).join('')}</div></div>`:''}
+  <div class="field"><div class="lab">Couleur(s) <small>facultatif · ${w.colors.length}/${MAXC}</small></div>
+    <div class="palette">${PALETTE.map(p=>{const k=w.colors.indexOf(p.id);return `<button class="pcol ${k>=0?'on':''}" data-act="wColor" data-id="${p.id}"><i style="background:${p.hex};color:${textOn(p.hex)}">${k>=0?k+1:''}</i>${p.name}</button>`;}).join('')}</div></div>
+  ${sim.length?`<div class="card dupcard"><b>⚠ Tu as déjà ${sim.length} pièce${sim.length>1?'s':''} de ce type</b><div class="hs" style="margin-top:8px">${sim.map(i=>`<button class="cand" data-act="openItem" data-id="${i.id}"><span class="tile">${thumb(i)}${statusBadge(i)}</span><span class="why">${esc(colNames(i))}</span></button>`).join('')}</div></div>`:''}
+  <div class="field"><div class="lab">Note <small>facultatif</small></div><textarea id="wnote" rows="2" maxlength="140" placeholder="ex. taille 38, coupe large, pour le mariage de juin">${esc(w.note)}</textarea></div>
+  <div class="sticky-cta"><button class="btn primary block" data-act="saveWish" ${w.cat?'':'disabled'}>${w.id?'Enregistrer':'Ajouter à ma liste'}</button></div>`;
 }
 
 // ---------------- Actions ----------------
@@ -561,7 +694,7 @@ const A = {
   resetCompo:()=>{ C={chosen:{},showAll:false,editing:null,startCat:'all'}; render(); },
   saveOutfit:saveOutfitSheet,
   fOcc:el=>{ S.tenuesUi.occ=el.dataset.id; render(); },
-  wear:async el=>{ const o=S.outfits.find(x=>x.id===el.dataset.id); o.worn=o.worn||[]; if(!o.worn.includes(today())) o.worn.push(today()); await dbPut('outfits',o); render(); toast('Bonne journée ! Tenue notée pour aujourd\'hui'); },
+  wear:el=>{ const o=S.outfits.find(x=>x.id===el.dataset.id); wearItems(o.itemIds,o.id); },
   editOutfit:el=>{ const o=S.outfits.find(x=>x.id===el.dataset.id); const ch={}; o.itemIds.map(item).filter(Boolean).forEach(i=>ch[roleOf(i)]=i.id);
     C={chosen:ch,showAll:false,editing:o.id,startCat:'all'}; location.hash='#/composer'; },
   delOutfit:async el=>{ if(!await confirmSheet('Supprimer cette tenue ? Les pièces restent dans le placard.')) return;
@@ -574,6 +707,34 @@ const A = {
     if(!await confirmSheet(`Supprimer la catégorie « ${esc(c.name)} » ?`)) return;
     S.categories=S.categories.filter(x=>x!==c); await saveCats(); render(); },
   export:exportData,
+  paste:pastePhoto,
+  laundryDone:()=>laundrySheet(S.items.filter(i=>i.status==='linge'),false),
+  wearItem:el=>wearItems([el.dataset.id]),
+  wearCompo:()=>{ const ids=ROLE_ORDER.filter(r=>C.chosen[r]).map(r=>C.chosen[r]); if(!ids.length) return; C={chosen:{},showAll:false,editing:null,startCat:'all'}; wearItems(ids); },
+  genOutfit:()=>{ const ch=generateOutfit();
+    if(!ch){ toast("Il faut au moins un haut et un bas disponibles, ou une robe"); return; }
+    C={chosen:ch,showAll:false,editing:null,startCat:'all',random:true};
+    if(route().name==='composer') render(); else location.hash='#/composer'; window.scrollTo(0,0); },
+  statColor:el=>{ S.ui={cat:'all',color:el.dataset.id,avail:false,q:''}; location.hash='#/placard'; },
+  statCat:el=>{ S.ui={cat:el.dataset.id,color:null,avail:false,q:''}; location.hash='#/placard'; },
+  newWish:()=>{ W={...newWish(),keep:true}; location.hash='#/souhait'; },
+  editWish:el=>{ const w=S.wishes.find(x=>x.id===el.dataset.id); W={...w,colors:[...w.colors],keep:true}; location.hash='#/souhait'; },
+  wCat:el=>{ W.cat=el.dataset.id; render(); },
+  wColor:el=>{ const id=el.dataset.id,k=W.colors.indexOf(id);
+    if(k>=0) W.colors.splice(k,1); else { if(W.colors.length>=MAXC){ toast(`${MAXC} couleurs maximum`); return; } W.colors.push(id); }
+    render(); },
+  saveWish:async()=>{ if(!W.cat) return;
+    const w={id:W.id||uid(),cat:W.cat,colors:[...W.colors],note:(W.note||'').trim(),createdAt:W.createdAt||Date.now()};
+    const i=S.wishes.findIndex(x=>x.id===w.id); if(i>=0) S.wishes[i]=w; else S.wishes.push(w);
+    await saveWishes(); toast(i>=0?'✓ Article modifié':"✓ Ajouté à ta liste d'achats"); back(); },
+  delWish:async el=>{ if(!await confirmSheet('Retirer cet article de ta liste ?','Retirer')) return;
+    S.wishes=S.wishes.filter(w=>w.id!==el.dataset.id); await saveWishes(); render(); },
+  bought:el=>{ location.hash='#/ajouter/w:'+el.dataset.id; },
+  seeSimilar:el=>{ const w=S.wishes.find(x=>x.id===el.dataset.id); S.ui={cat:w.cat,color:w.colors[0]||null,avail:false,q:''}; location.hash='#/placard'; },
+  wishFromSlot:el=>{ const r=el.dataset.role, c=S.categories.find(x=>x.role===r);
+    const others=ROLE_ORDER.filter(k=>C.chosen[k]).map(k=>item(C.chosen[k]));
+    const sug=PALETTE.filter(p=>!p.noAuto&&scoreVs({colors:[p.id],motif:'uni'},others).s>=1.8).sort((a,b)=>(a.neutral?1:0)-(b.neutral?1:0)).slice(0,8).map(p=>p.id);
+    W={...newWish(),cat:c?c.id:null,suggest:sug,note:'Pour aller avec : '+others.map(shortLabel).join(' + '),keep:true}; location.hash='#/souhait'; },
 };
 document.addEventListener('click',e=>{
   const el=e.target.closest('[data-act]'); if(!el||el.disabled) return;
@@ -583,6 +744,7 @@ document.addEventListener('input',e=>{
   const t=e.target;
   if(t.id==='q'){ S.ui.q=t.value; renderList(); }
   else if(t.id==='desc'){ D.desc=t.value; }
+  else if(t.id==='wnote'){ W.note=t.value; }
 });
 document.addEventListener('change',e=>{
   const t=e.target;
@@ -600,10 +762,11 @@ async function init(){
   S.categories=meta.categories||DEFAULT_CATS.map(c=>({...c}));
   if(!meta.categories) await saveCats();
   S.prefs=Object.assign({view:'photos'},meta.prefs||{});
+  S.wishes=meta.wishes||[];
   S.items=(await dbAll('items')).map(migrate); S.outfits=await dbAll('outfits');
   if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{});
   onRoute();
   if('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
-window.Placard={S,dbPut,detectColors,resized,render:()=>render(),reload:async()=>{S.items=(await dbAll('items')).map(migrate);S.outfits=await dbAll('outfits');render();}};
+window.Placard={S,dbPut,detectColors,resized,render:()=>render(),reload:async()=>{const m=Object.fromEntries((await dbAll('meta')).map(x=>[x.key,x.value]));S.wishes=m.wishes||[];S.items=(await dbAll('items')).map(migrate);S.outfits=await dbAll('outfits');render();}};
 init();
