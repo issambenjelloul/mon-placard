@@ -222,3 +222,21 @@ a.icon-btn{display:flex;align-items:center;justify-content:center;text-decoratio
 .link.dup{padding:4px 0;font-size:13px;color:var(--warn)}
 .dupcard{background:#fbf3e4}
 .top > span{display:flex;gap:4px}
+
+/* v1.4 */
+.gchip{display:inline-flex;align-items:center;gap:6px}
+.gchip i{width:14px;height:14px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)}
+.pgroup{margin-bottom:12px}
+.pgl{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin:4px 0 6px}
+.more{margin-top:12px}
+.pick-img{cursor:crosshair}
+.help.pip{margin:8px 0 0;font-size:13px}
+.mqwrap{display:flex;gap:12px;align-items:flex-start;background:var(--card);border-radius:var(--r);padding:12px;margin-bottom:8px}
+.mq{flex:none;width:138px;background:linear-gradient(#f7f3ee,#efe7dd);border-radius:12px;padding:6px 4px}
+.mq svg{display:block;width:100%;height:auto}
+.pvlist{flex:1;display:grid;grid-template-columns:repeat(2,1fr);gap:10px 8px;align-content:start}
+.pvlist .pv{width:auto}
+.pvlist .pv .tile{width:100%;height:auto;aspect-ratio:1}
+.otop{display:flex;background:var(--line);gap:2px}
+.otop .collage{flex:1;align-content:start}
+.mq.sm{width:92px;border-radius:0;padding:4px 2px}

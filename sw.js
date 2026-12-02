@@ -1,6 +1,6 @@
 // Cache hors-ligne. Change VERSION à chaque mise à jour de l'appli.
-const VERSION = 'placard-v1.3';
-const FILES = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest',
+const VERSION = 'placard-v1.4';
+const FILES = ['./', 'index.html', 'app.js', 'mannequin.js', 'style.css', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
